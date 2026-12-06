@@ -1,6 +1,6 @@
 # VoodooLights
 
-A [Processing](https://processing.org) homage to the classic *Voodoo Lights* screensaver: glowing neon strands swoop through 3D space, leaving long fading trails that blend additively, with optional four-way kaleidoscope mirroring.
+A [Processing](https://processing.org) homage to the classic *Voodoo Lights* screensaver: glowing neon strands swoop through 3D space, leaving long fading trails that blend additively, with optional four-way kaleidoscope mirroring, while the viewpoint swoops around the scene, flying through a streaming starfield.
 
 ![screenshot](docs/screenshot.png)
 

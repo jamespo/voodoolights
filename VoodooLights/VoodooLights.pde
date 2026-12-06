@@ -1,6 +1,7 @@
 // VoodooLights — a homage to the classic "Voodoo Lights" screensaver.
 // Glowing strands of coloured light swoop through 3D space, leaving
-// long fading trails that blend additively where they cross.
+// long fading trails that blend additively where they cross, while the
+// viewpoint flies freely around the scene through a starfield.
 //
 // Keys:
 //   SPACE  new random pattern
@@ -9,14 +10,30 @@
 //   s      save a screenshot
 //   ESC    quit
 
-final int TRAIL = 320;          // points kept per strand
-int numStrands = 7;
-boolean mirror = true;
+final int TRAIL = 190;          // points kept per strand
+int numStrands = 10;
+boolean mirror = false;
+final float MOTION_SPEED = 1.2;   // how fast the strands travel
 
 Strand[] strands;
 PImage glow;                 // soft glow sprite
-float camRotY, camRotX;
+PImage ribbonTex;            // soft cross-section profile for the light ribbons
 float lastMorph;
+
+// Camera basis (world space), recomputed each frame; used for billboards.
+PVector eye = new PVector(), camRight = new PVector(), camUp = new PVector(0, 1, 0);
+PVector prevEye = null, target = new PVector();
+float rollRate = 0;
+
+final int NUM_STARS = 1200;        // distant backdrop shell
+final int NUM_FLY = 1600;          // near stars we fly through
+final float FLY_BOX = 7000;        // side of the wrapping cube around the camera
+PVector[] fly = new PVector[NUM_FLY];
+PVector travel = new PVector();    // accumulated flight offset
+PVector fwd = new PVector();
+float flySpeed;
+PVector[] stars = new PVector[NUM_STARS];
+float[] starSize = new float[NUM_STARS], starPhase = new float[NUM_STARS], starHue = new float[NUM_STARS];
 
 void settings() {
   fullScreen(P3D);
@@ -27,6 +44,9 @@ void setup() {
   frameRate(60);
   colorMode(HSB, 360, 100, 100, 100);
   glow = makeGlowSprite(64);
+  ribbonTex = makeRibbonTexture(128);
+  noiseDetail(2, 0.35);
+  makeStars();
   noCursor();
   reset();
 }
@@ -48,43 +68,160 @@ void draw() {
   float t = millis() / 1000.0;
 
   // Every ~25s gently re-roll the motion so the pattern keeps evolving.
-  if (millis() - lastMorph > 25000) {
-    for (Strand s : strands) s.morph();
+  if (millis() - lastMorph > 6000) {
+    strands[(int) random(strands.length)].morph();   // one strand at a time
     lastMorph = millis();
   }
 
   for (Strand s : strands) s.update(t);
-  if (frameCount == 600 && System.getenv("VOODOO_SNAP") != null) { saveNext = true; }
+  // Debug: VOODOO_SNAP=/path/frame-####.png saves a few frames, then quits.
+  if (System.getenv("VOODOO_SNAP") != null && frameCount % 150 == 0) saveNext = true;
 
-  translate(width / 2, height / 2, 0);
-  camRotY += 0.0021;
-  camRotX = sin(t * 0.07) * 0.5;
-  rotateY(camRotY);
-  rotateX(camRotX);
-  float sc = min(width, height) / 900.0;
-  scale(sc);
+  updateCamera(t);
+  drawStars(t);
+  drawFlyingStars(t);
 
   int copies = mirror ? 4 : 1;
   for (int c = 0; c < copies; c++) {
-    pushMatrix();
-    if (c == 1) scale(-1, 1, 1);
-    if (c == 2) scale(1, -1, 1);
-    if (c == 3) scale(-1, -1, 1);
-    for (Strand s : strands) s.render(mirror ? 0.55 : 1.0);
-    popMatrix();
+    float sx = (c == 1 || c == 3) ? -1 : 1;
+    float sy = (c >= 2) ? -1 : 1;
+    for (Strand s : strands) s.render(mirror ? 0.55 : 1.0, sx, sy);
   }
-  if (saveNext) { save(System.getenv("VOODOO_SNAP")); exit(); }
+  if (saveNext) {
+    save(System.getenv("VOODOO_SNAP").replace("####", nf(frameCount, 4)));
+    saveNext = false;
+    if (frameCount >= 1800) exit();
+  }
 }
 boolean saveNext = false;
+
+// Flying camera: it always moves forward along its heading and steers
+// smoothly towards a target — usually the head of one of the light strands,
+// switching every few seconds — so it swoops through and around the lights,
+// overshoots, loops back, and banks into its turns. It never reverses.
+float wander(float t, float seed, float range) {
+  return (noise(t, seed) - 0.5) * 2.6 * range;
+}
+
+int chase = 0;
+float nextChase = 0;
+final float CAM_SPEED = 7.7;     // world units per frame
+final float TURN_RATE = 0.0155;  // how quickly the heading follows the target
+
+void updateCamera(float t) {
+  if (prevEye == null) {              // first frame: start outside, facing in
+    eye.set(0, -200, 1600);
+    fwd.set(0, 0, -1);
+  }
+  if (t > nextChase) {
+    chase = (int) random(strands.length);
+    nextChase = t + random(5, 10);
+  }
+  PVector head = strands[chase].count > 0 ? strands[chase].at(0) : new PVector();
+  // Drift the target ahead/around the strand so we sweep past, not just tail it.
+  target.set(head.x + wander(t * 0.1, 5, 250), head.y + wander(t * 0.1, 7, 250), head.z + wander(t * 0.1, 9, 250));
+  // Pull back towards the middle if we've wandered too far out.
+  if (eye.mag() > 2200) target.set(0, 0, 0);
+
+  PVector desired = PVector.sub(target, eye).normalize();
+  PVector oldFwd = fwd.copy();
+  fwd = PVector.lerp(fwd, desired, TURN_RATE).normalize();
+
+  float speed = CAM_SPEED * (1 + 0.3 * sin(t * 0.13));
+  eye.add(PVector.mult(fwd, speed));
+
+  // Stars stream past according to the camera's real motion.
+  if (prevEye != null) travel.add(PVector.sub(eye, prevEye));
+  prevEye = eye.copy();
+
+  // Parallel-transport the up vector, then bank into turns plus a slow roll.
+  camRight = fwd.cross(camUp).normalize();
+  camUp = camRight.cross(fwd).normalize();
+  float lateral = PVector.sub(fwd, oldFwd).dot(camRight);
+  rollRate = lateral * 1.5 + 0.004 * (noise(t * 0.03, 91) - 0.5) * 2;
+  PVector r = PVector.add(PVector.mult(camRight, cos(rollRate)), PVector.mult(camUp, sin(rollRate)));
+  PVector u = PVector.sub(PVector.mult(camUp, cos(rollRate)), PVector.mult(camRight, sin(rollRate)));
+  camRight = r; camUp = u;
+
+  PVector look = PVector.add(eye, fwd);
+  perspective(PI / 2.8, width / (float) height, 5, 30000);
+  camera(eye.x, eye.y, eye.z, look.x, look.y, look.z, camUp.x, camUp.y, camUp.z);
+}
+
+void makeStars() {
+  for (int i = 0; i < NUM_STARS; i++) {
+    PVector v = PVector.random3D();
+    v.mult(random(3000, 9000));
+    stars[i] = v;
+    float r = random(1);
+    starSize[i] = r < 0.7 ? 1.5 : (r < 0.94 ? 2.5 : 3.5);
+    starPhase[i] = random(TWO_PI);
+    starHue[i] = random(1) < 0.5 ? random(200, 240) : random(30, 60);
+  }
+  for (int i = 0; i < NUM_FLY; i++) {
+    fly[i] = new PVector(random(FLY_BOX), random(FLY_BOX), random(FLY_BOX));
+  }
+}
+
+float wrapf(float v) {
+  v = v % FLY_BOX;
+  return v < 0 ? v + FLY_BOX : v;
+}
+
+// Stars live in a cube that wraps around the camera; moving the cube's
+// offset along the view direction makes them stream past like flying.
+void drawFlyingStars(float t) {
+  flySpeed = 10 + 4 * sin(t * 0.06);
+  travel.add(PVector.mult(fwd, flySpeed - CAM_SPEED * 0.5));  // a little extra rush
+  float half = FLY_BOX / 2;
+  float streak = flySpeed * 5;
+
+  strokeWeight(2);
+  beginShape(LINES);
+  for (int i = 0; i < NUM_FLY; i++) {
+    // position relative to the camera, wrapped into [-half, half)
+    float x = wrapf(fly[i].x - travel.x) - half;
+    float y = wrapf(fly[i].y - travel.y) - half;
+    float z = wrapf(fly[i].z - travel.z) - half;
+    float d = sqrt(x * x + y * y + z * z);
+    float a = constrain(1 - d / half, 0, 1);
+    if (a <= 0) continue;
+    a = a * a * 100;
+    float h = (i % 2 == 0) ? 215 : 45;
+    float wx = eye.x + x, wy = eye.y + y, wz = eye.z + z;
+    stroke(h, 15, 100, a);
+    vertex(wx, wy, wz);
+    stroke(h, 15, 100, 0);
+    vertex(wx + fwd.x * streak, wy + fwd.y * streak, wz + fwd.z * streak);
+  }
+  endShape();
+}
+
+void drawStars(float t) {
+  float[] sizes = { 1.5, 2.5, 3.5 };
+  for (float sz : sizes) {
+    strokeWeight(sz);
+    beginShape(POINTS);
+    for (int i = 0; i < NUM_STARS; i++) {
+      if (starSize[i] != sz) continue;
+      float tw = 0.6 + 0.4 * sin(t * 1.7 + starPhase[i]);
+      stroke(starHue[i], 20, 100, (sz == 1.5 ? 50 : 75) * tw);
+      vertex(stars[i].x, stars[i].y, stars[i].z);
+    }
+    endShape();
+  }
+}
 
 class Strand {
   PVector[] pts = new PVector[TRAIL];
   int head = 0, count = 0;
   float hue;
-  // Each axis is a sum of two sinusoids; frequencies/phases drift.
+  // Each axis blends two drifting sinusoids with Perlin noise, so paths
+  // swirl but never settle into a repeating Lissajous figure.
   float[] f1 = new float[3], f2 = new float[3], p1 = new float[3], p2 = new float[3];
   float[] tf1 = new float[3], tf2 = new float[3];
-  float amp;
+  float[] axAmp = new float[3], tAxAmp = new float[3], seed = new float[3];
+  float speed, tSpeed, noiseT;
 
   Strand(float h) {
     hue = (h + 360) % 360;
@@ -93,14 +230,18 @@ class Strand {
 
   void randomise(boolean snap) {
     for (int a = 0; a < 3; a++) {
-      tf1[a] = random(0.15, 0.55) * (random(1) < 0.5 ? -1 : 1);
-      tf2[a] = random(0.4, 1.3) * (random(1) < 0.5 ? -1 : 1);
+      tf1[a] = random(0.12, 0.4) * (random(1) < 0.5 ? -1 : 1);
+      tf2[a] = random(0.25, 0.65) * (random(1) < 0.5 ? -1 : 1);
+      tAxAmp[a] = random(400, 850);
       if (snap) {
         f1[a] = tf1[a]; f2[a] = tf2[a];
         p1[a] = random(TWO_PI); p2[a] = random(TWO_PI);
+        axAmp[a] = tAxAmp[a];
+        seed[a] = random(1000);
       }
     }
-    amp = random(260, 380);
+    tSpeed = random(0.7, 1.4);
+    if (snap) speed = tSpeed;
   }
 
   void morph() { randomise(false); }
@@ -109,14 +250,22 @@ class Strand {
     for (int a = 0; a < 3; a++) {
       f1[a] = lerp(f1[a], tf1[a], 0.002);
       f2[a] = lerp(f2[a], tf2[a], 0.002);
-      // advance phases incrementally so frequency drift stays smooth
-      p1[a] += f1[a] / 60.0;
-      p2[a] += f2[a] / 60.0;
+      axAmp[a] = lerp(axAmp[a], tAxAmp[a], 0.003);
     }
-    float x = amp * (0.7 * sin(p1[0]) + 0.3 * sin(p2[0]));
-    float y = amp * (0.7 * sin(p1[1]) + 0.3 * cos(p2[1]));
-    float z = amp * (0.7 * cos(p1[2]) + 0.3 * sin(p2[2]));
-    pts[head] = new PVector(x, y, z);
+    speed = lerp(speed, tSpeed, 0.003);
+    float step = MOTION_SPEED * speed / 60.0;
+    noiseT += step * 0.05;
+    float[] c = new float[3];
+    for (int a = 0; a < 3; a++) {
+      // advance phases incrementally so frequency drift stays smooth
+      p1[a] += f1[a] * step;
+      p2[a] += f2[a] * step;
+      float wave = 0.65 * sin(p1[a]) + 0.35 * sin(p2[a]);
+      // very slow noise only drifts the centre of the strand's orbit
+      float drift = (noise(seed[a], noiseT) - 0.5) * 900;
+      c[a] = axAmp[a] * wave + drift;
+    }
+    pts[head] = new PVector(c[0], c[1], c[2]);
     head = (head + 1) % TRAIL;
     if (count < TRAIL) count++;
     hue = (hue + 0.08) % 360;
@@ -126,39 +275,89 @@ class Strand {
     return pts[(head - 1 - i + TRAIL * 2) % TRAIL];
   }
 
-  void render(float intensity) {
-    if (count < 2) return;
-    noFill();
-    // Glow passes: wide & faint -> thin & hot.
-    float[] weights = { 70, 40, 20, 9, 3.5 };
-    float[] alphas  = { 5, 9, 18, 45, 90 };
-    float[] sats    = { 100, 100, 95, 70, 25 };
-    for (int pass = 0; pass < weights.length; pass++) {
-      strokeWeight(weights[pass]);
-      beginShape();
-      for (int i = 0; i < count; i++) {
-        float k = 1.0 - i / (float) (count - 1);        // 1 at head, 0 at tail
-        float fade = pow(k, 1.6);
-        float h = (hue - i * 0.6 + 360) % 360;
-        stroke(h, sats[pass], 100, alphas[pass] * fade * intensity);
-        PVector p = at(i);
-        vertex(p.x, p.y, p.z);
-      }
-      endShape();
-    }
+  void render(float intensity, float sx, float sy) {
+    if (count < 3) return;
+    // Camera-facing ribbons with a soft profile texture: wide coloured
+    // halo, mid glow, and a thin white-hot core.
+    ribbon(sx, sy, 70, 100, 30 * intensity);
+    ribbon(sx, sy, 22, 90, 65 * intensity);
+    ribbon(sx, sy, 6, 15, 100 * intensity);
     // Bright flare at the head.
     PVector p = at(0);
-    pushMatrix();
-    translate(p.x, p.y, p.z);
-    rotateX(-camRotX);
-    rotateY(-camRotY);
-    tint(hue, 80, 100, 90 * intensity);
-    imageMode(CENTER);
-    image(glow, 0, 0, 200, 200);
+    PVector c = new PVector(sx * p.x, sy * p.y, p.z);
+    tint(hue, 80, 100, 80 * intensity);
+    billboard(c, 70);
     tint(0, 0, 100, 100 * intensity);
-    image(glow, 0, 0, 50, 50);
-    popMatrix();
+    billboard(c, 16);
+    noTint();
   }
+
+  void ribbon(float sx, float sy, float halfW, float sat, float alpha) {
+    noStroke();
+    textureMode(NORMAL);
+    textureWrap(CLAMP);
+    beginShape(TRIANGLE_STRIP);
+    texture(ribbonTex);
+    PVector prevN = null;
+    for (int i = 0; i < count; i++) {
+      PVector p = at(i);
+      // tangent over a wide window so tiny steps don't make it jitter
+      PVector a = at(max(0, i - 4)), b = at(min(count - 1, i + 4));
+      PVector pos = new PVector(sx * p.x, sy * p.y, p.z);
+      PVector tan = new PVector(sx * (a.x - b.x), sy * (a.y - b.y), a.z - b.z);
+      PVector view = PVector.sub(eye, pos);
+      PVector n = tan.cross(view);
+      float m = n.mag();
+      // when the strand points straight at the camera the side vector is
+      // ill-defined: reuse the previous one instead
+      if (m < 1e-3 * tan.mag() * view.mag() || m == 0) {
+        if (prevN == null) continue;
+        n = prevN.copy();
+      } else {
+        n.div(m);
+        if (prevN != null) {
+          if (n.dot(prevN) < 0) n.mult(-1);
+          n = PVector.lerp(prevN, n, 0.5).normalize();
+        }
+      }
+      prevN = n.copy();
+      float k = 1.0 - i / (float) (count - 1);      // 1 at head, 0 at tail
+      n.mult(halfW * (0.35 + 0.65 * k));            // taper towards the tail
+      float h = (hue - i * 0.8 + 360) % 360;
+      tint(h, sat, 100, alpha * pow(k, 1.4));
+      vertex(pos.x - n.x, pos.y - n.y, pos.z - n.z, 0, 0.5);
+      vertex(pos.x + n.x, pos.y + n.y, pos.z + n.z, 1, 0.5);
+    }
+    endShape();
+  }
+}
+
+// Horizontal glow profile: bright centre falling off smoothly to the edges.
+PImage makeRibbonTexture(int n) {
+  PImage g = createImage(n, 4, ARGB);
+  g.loadPixels();
+  for (int x = 0; x < n; x++) {
+    float d = abs(x - (n - 1) / 2.0) / ((n - 1) / 2.0);
+    float a = exp(-d * d * 4.5) * (1 - d);
+    for (int y = 0; y < 4; y++) g.pixels[y * n + x] = color(0, 0, 100, a * 100);
+  }
+  g.updatePixels();
+  return g;
+}
+
+// Camera-facing textured quad of half-size r centred on c.
+void billboard(PVector c, float r) {
+  float rx = camRight.x * r, ry = camRight.y * r, rz = camRight.z * r;
+  float ux = camUp.x * r, uy = camUp.y * r, uz = camUp.z * r;
+  noStroke();
+  textureMode(NORMAL);
+  beginShape(QUADS);
+  texture(glow);
+  vertex(c.x - rx - ux, c.y - ry - uy, c.z - rz - uz, 0, 0);
+  vertex(c.x + rx - ux, c.y + ry - uy, c.z + rz - uz, 1, 0);
+  vertex(c.x + rx + ux, c.y + ry + uy, c.z + rz + uz, 1, 1);
+  vertex(c.x - rx + ux, c.y - ry + uy, c.z - rz + uz, 0, 1);
+  endShape();
 }
 
 PImage makeGlowSprite(int n) {
