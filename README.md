@@ -4,7 +4,15 @@ A [Processing](https://processing.org) homage to the classic *Voodoo Lights* scr
 
 ![screenshot](docs/screenshot.png)
 
-## Run
+## Download
+
+Prebuilt, self-contained binaries for macOS (Apple Silicon), Windows and Linux are on the
+[Releases page](https://github.com/jamespo/voodoolights/releases) — no Java or Processing needed.
+The macOS app is unsigned: right-click → Open the first time.
+
+Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml) whenever a `v*` tag is pushed.
+
+## Run from source
 
 Open `VoodooLights/VoodooLights.pde` in Processing 4 and press Run, or:
 
