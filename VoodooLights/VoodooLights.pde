@@ -119,10 +119,13 @@ float wander(float t, float seed, float range) {
 
 int chase = 0;
 float nextChase = 0;
-final float CAM_SPEED = 5.8;     // world units per frame
-final float TURN_RATE = 0.015;   // how quickly the heading follows the steering direction
-final float STEER_RATE = 0.011;  // how quickly the steering direction follows the target
+final float CAM_SPEED = 4.35;    // world units per frame
+final float TURN_RATE = 0.0113;   // how quickly the heading follows the steering direction
+final float STEER_RATE = 0.0083;  // how quickly the steering direction follows the target
 PVector smoothTarget = new PVector(), steer = new PVector(0, 0, -1);
+// Occasional cruise changes: every so often pick slower (-15%), normal or
+// faster (+15%) and ease into it gradually.
+float speedFactor = 1, speedGoal = 1, nextSpeedChange = 12;
 float bank = 0;
 
 void updateCamera(float t) {
@@ -142,7 +145,7 @@ void updateCamera(float t) {
   if (eye.mag() > 2600) target.set(0, 0, 0);
   // Ease the target itself so switching strands never jerks the heading.
   if (prevEye == null) smoothTarget.set(target);
-  smoothTarget.lerp(target, 0.0075);
+  smoothTarget.lerp(target, 0.0056);
 
   // Two-stage smoothing: the steering direction eases towards the target,
   // and the heading eases towards the steering direction, so the turn rate
@@ -152,7 +155,13 @@ void updateCamera(float t) {
   PVector oldFwd = fwd.copy();
   fwd = PVector.lerp(fwd, steer, TURN_RATE).normalize();
 
-  float speed = CAM_SPEED * (1 + 0.3 * sin(t * 0.13));
+  if (t > nextSpeedChange) {
+    float r = random(1);
+    speedGoal = r < 0.3 ? 0.85 : (r < 0.6 ? 1.15 : 1.0);
+    nextSpeedChange = t + random(10, 20);
+  }
+  speedFactor = lerp(speedFactor, speedGoal, 0.004);   // ~4s ease
+  float speed = CAM_SPEED * speedFactor;
   eye.add(PVector.mult(fwd, speed));
 
   // Stars stream past according to the camera's real motion.
@@ -197,7 +206,7 @@ float wrapf(float v) {
 // Stars live in a cube that wraps around the camera; moving the cube's
 // offset along the view direction makes them stream past like flying.
 void drawFlyingStars(float t) {
-  flySpeed = 7.5 + 3 * sin(t * 0.06);
+  flySpeed = 5.6 + 2.25 * sin(t * 0.06);
   travel.add(PVector.mult(fwd, flySpeed - CAM_SPEED * 0.5));  // a little extra rush
   float half = FLY_BOX / 2;
   float streak = flySpeed * 5;
