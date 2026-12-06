@@ -12,7 +12,7 @@ Open `VoodooLights/VoodooLights.pde` in Processing 4 and press Run, or:
 /Applications/Processing.app/Contents/MacOS/Processing cli --sketch="$PWD/VoodooLights" --run
 ```
 
-Runs full screen.
+Runs full screen. A glowing "Voodoo Lights (tribute)" title fades in for the first 10 seconds; set `SHOW_TITLE = false` in the sketch to turn it off.
 
 ## Keys
 
@@ -21,5 +21,6 @@ Runs full screen.
 | Space | New random pattern              |
 | m     | Toggle kaleidoscope mirroring   |
 | + / - | More / fewer strands (1–16)     |
+| t     | Show the title again            |
 | s     | Save a screenshot               |
 | Esc   | Quit                            |

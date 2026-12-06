@@ -7,13 +7,20 @@
 //   SPACE  new random pattern
 //   m      toggle kaleidoscope mirroring
 //   +/-    more / fewer strands
+//   t      show the title again
 //   s      save a screenshot
 //   ESC    quit
 
-final int TRAIL = 190;          // points kept per strand
-int numStrands = 10;
+final int TRAIL = 420;          // points kept per strand
+int numStrands = 14;              // strands in the main cloud the camera flies through
+final int NUM_FAR = 36;           // extra strands looping far out, so there are always lights in view
 boolean mirror = false;
-final float MOTION_SPEED = 1.2;   // how fast the strands travel
+boolean SHOW_TITLE = true;        // glowing title for the first few seconds
+final String TITLE = "Voodoo Lights (tribute)";
+final float TITLE_SECS = 10;
+float titleStart = -1;
+PGraphics titleSharp, titleHalo, titleHaloWide;
+final float MOTION_SPEED = 0.9;   // how fast the strands travel
 
 Strand[] strands;
 PImage glow;                 // soft glow sprite
@@ -46,16 +53,21 @@ void setup() {
   glow = makeGlowSprite(64);
   ribbonTex = makeRibbonTexture(128);
   noiseDetail(2, 0.35);
+  makeTitle();
   makeStars();
   noCursor();
   reset();
 }
 
 void reset() {
-  strands = new Strand[numStrands];
+  strands = new Strand[numStrands + NUM_FAR];
   float baseHue = random(360);
   for (int i = 0; i < numStrands; i++) {
-    strands[i] = new Strand(baseHue + i * (360.0 / numStrands) + random(-20, 20));
+    strands[i] = new Strand(baseHue + i * (360.0 / numStrands) + random(-20, 20), new PVector(), 1.0);
+  }
+  for (int i = 0; i < NUM_FAR; i++) {
+    PVector home = PVector.random3D().mult(random(2200, 3600));
+    strands[numStrands + i] = new Strand(random(360), home, random(0.6, 0.9));
   }
   lastMorph = millis();
 }
@@ -87,8 +99,10 @@ void draw() {
     float sy = (c >= 2) ? -1 : 1;
     for (Strand s : strands) s.render(mirror ? 0.55 : 1.0, sx, sy);
   }
+  drawTitle();
   if (saveNext) {
     save(System.getenv("VOODOO_SNAP").replace("####", nf(frameCount, 4)));
+    println("frame " + frameCount + " fps " + nf(frameRate, 0, 1));
     saveNext = false;
     if (frameCount >= 1800) exit();
   }
@@ -105,27 +119,38 @@ float wander(float t, float seed, float range) {
 
 int chase = 0;
 float nextChase = 0;
-final float CAM_SPEED = 7.7;     // world units per frame
-final float TURN_RATE = 0.0155;  // how quickly the heading follows the target
+final float CAM_SPEED = 5.8;     // world units per frame
+final float TURN_RATE = 0.015;   // how quickly the heading follows the steering direction
+final float STEER_RATE = 0.011;  // how quickly the steering direction follows the target
+PVector smoothTarget = new PVector(), steer = new PVector(0, 0, -1);
+float bank = 0;
 
 void updateCamera(float t) {
   if (prevEye == null) {              // first frame: start outside, facing in
-    eye.set(0, -200, 1600);
+    eye.set(0, -200, 2400);
     fwd.set(0, 0, -1);
+    steer.set(0, 0, -1);
   }
   if (t > nextChase) {
-    chase = (int) random(strands.length);
-    nextChase = t + random(5, 10);
+    chase = (int) random(numStrands);   // only chase strands in the main cloud
+    nextChase = t + random(7, 13);
   }
   PVector head = strands[chase].count > 0 ? strands[chase].at(0) : new PVector();
   // Drift the target ahead/around the strand so we sweep past, not just tail it.
   target.set(head.x + wander(t * 0.1, 5, 250), head.y + wander(t * 0.1, 7, 250), head.z + wander(t * 0.1, 9, 250));
   // Pull back towards the middle if we've wandered too far out.
-  if (eye.mag() > 2200) target.set(0, 0, 0);
+  if (eye.mag() > 2600) target.set(0, 0, 0);
+  // Ease the target itself so switching strands never jerks the heading.
+  if (prevEye == null) smoothTarget.set(target);
+  smoothTarget.lerp(target, 0.0075);
 
-  PVector desired = PVector.sub(target, eye).normalize();
+  // Two-stage smoothing: the steering direction eases towards the target,
+  // and the heading eases towards the steering direction, so the turn rate
+  // itself ramps up and down gently instead of changing abruptly.
+  PVector desired = PVector.sub(smoothTarget, eye).normalize();
+  steer = PVector.lerp(steer, desired, STEER_RATE).normalize();
   PVector oldFwd = fwd.copy();
-  fwd = PVector.lerp(fwd, desired, TURN_RATE).normalize();
+  fwd = PVector.lerp(fwd, steer, TURN_RATE).normalize();
 
   float speed = CAM_SPEED * (1 + 0.3 * sin(t * 0.13));
   eye.add(PVector.mult(fwd, speed));
@@ -138,7 +163,8 @@ void updateCamera(float t) {
   camRight = fwd.cross(camUp).normalize();
   camUp = camRight.cross(fwd).normalize();
   float lateral = PVector.sub(fwd, oldFwd).dot(camRight);
-  rollRate = lateral * 1.5 + 0.004 * (noise(t * 0.03, 91) - 0.5) * 2;
+  bank = lerp(bank, lateral * 2.0, 0.03);
+  rollRate = bank + 0.003 * (noise(t * 0.03, 91) - 0.5) * 2;
   PVector r = PVector.add(PVector.mult(camRight, cos(rollRate)), PVector.mult(camUp, sin(rollRate)));
   PVector u = PVector.sub(PVector.mult(camUp, cos(rollRate)), PVector.mult(camRight, sin(rollRate)));
   camRight = r; camUp = u;
@@ -171,7 +197,7 @@ float wrapf(float v) {
 // Stars live in a cube that wraps around the camera; moving the cube's
 // offset along the view direction makes them stream past like flying.
 void drawFlyingStars(float t) {
-  flySpeed = 10 + 4 * sin(t * 0.06);
+  flySpeed = 7.5 + 3 * sin(t * 0.06);
   travel.add(PVector.mult(fwd, flySpeed - CAM_SPEED * 0.5));  // a little extra rush
   float half = FLY_BOX / 2;
   float streak = flySpeed * 5;
@@ -223,7 +249,14 @@ class Strand {
   float[] axAmp = new float[3], tAxAmp = new float[3], seed = new float[3];
   float speed, tSpeed, noiseT;
 
-  Strand(float h) {
+  PVector home;      // centre of this strand's wandering
+  float scale;       // overall size of its orbit
+  float widthMul;    // distant strands are drawn fatter so they stay visible
+
+  Strand(float h, PVector home, float scale) {
+    this.home = home;
+    this.scale = scale;
+    widthMul = home.mag() > 0 ? 2.2 : 1.3;
     hue = (h + 360) % 360;
     randomise(true);
   }
@@ -232,7 +265,7 @@ class Strand {
     for (int a = 0; a < 3; a++) {
       tf1[a] = random(0.12, 0.4) * (random(1) < 0.5 ? -1 : 1);
       tf2[a] = random(0.25, 0.65) * (random(1) < 0.5 ? -1 : 1);
-      tAxAmp[a] = random(400, 850);
+      tAxAmp[a] = random(550, 1000) * scale;
       if (snap) {
         f1[a] = tf1[a]; f2[a] = tf2[a];
         p1[a] = random(TWO_PI); p2[a] = random(TWO_PI);
@@ -262,8 +295,8 @@ class Strand {
       p2[a] += f2[a] * step;
       float wave = 0.65 * sin(p1[a]) + 0.35 * sin(p2[a]);
       // very slow noise only drifts the centre of the strand's orbit
-      float drift = (noise(seed[a], noiseT) - 0.5) * 900;
-      c[a] = axAmp[a] * wave + drift;
+      float drift = (noise(seed[a], noiseT) - 0.5) * 1300 * scale;
+      c[a] = home.array()[a] + axAmp[a] * wave + drift;
     }
     pts[head] = new PVector(c[0], c[1], c[2]);
     head = (head + 1) % TRAIL;
@@ -279,16 +312,16 @@ class Strand {
     if (count < 3) return;
     // Camera-facing ribbons with a soft profile texture: wide coloured
     // halo, mid glow, and a thin white-hot core.
-    ribbon(sx, sy, 70, 100, 30 * intensity);
-    ribbon(sx, sy, 22, 90, 65 * intensity);
-    ribbon(sx, sy, 6, 15, 100 * intensity);
+    ribbon(sx, sy, 70 * widthMul, 100, 30 * intensity);
+    ribbon(sx, sy, 22 * widthMul, 90, 65 * intensity);
+    ribbon(sx, sy, 6 * widthMul, 15, 100 * intensity);
     // Bright flare at the head.
     PVector p = at(0);
     PVector c = new PVector(sx * p.x, sy * p.y, p.z);
     tint(hue, 80, 100, 80 * intensity);
-    billboard(c, 70);
+    billboard(c, 70 * widthMul);
     tint(0, 0, 100, 100 * intensity);
-    billboard(c, 16);
+    billboard(c, 16 * widthMul);
     noTint();
   }
 
@@ -310,7 +343,9 @@ class Strand {
       float m = n.mag();
       // when the strand points straight at the camera the side vector is
       // ill-defined: reuse the previous one instead
-      if (m < 1e-3 * tan.mag() * view.mag() || m == 0) {
+      // sine of the angle between the strand and the line of sight
+      float sinA = m / max(1e-6, tan.mag() * view.mag());
+      if (sinA < 1e-3) {
         if (prevN == null) continue;
         n = prevN.copy();
       } else {
@@ -324,7 +359,10 @@ class Strand {
       float k = 1.0 - i / (float) (count - 1);      // 1 at head, 0 at tail
       n.mult(halfW * (0.35 + 0.65 * k));            // taper towards the tail
       float h = (hue - i * 0.8 + 360) % 360;
-      tint(h, sat, 100, alpha * pow(k, 1.4));
+      // fade where the strand points at the camera, where a flat ribbon
+      // would fan out into spikes
+      float edgeOn = constrain(sinA * 4, 0, 1);
+      tint(h, sat, 100, alpha * pow(k, 1.4) * edgeOn);
       vertex(pos.x - n.x, pos.y - n.y, pos.z - n.z, 0, 0.5);
       vertex(pos.x + n.x, pos.y + n.y, pos.z + n.z, 1, 0.5);
     }
@@ -381,4 +419,63 @@ void keyPressed() {
   else if (key == '+' || key == '=') { numStrands = min(16, numStrands + 1); reset(); }
   else if (key == '-' || key == '_') { numStrands = max(1, numStrands - 1); reset(); }
   else if (key == 's' || key == 'S') saveFrame("voodoo-####.png");
+  else if (key == 't' || key == 'T') titleStart = millis();
+}
+
+// ---- Title -------------------------------------------------------------
+// Pre-rendered once: a crisp text layer plus a low-res blurred copy that is
+// scaled up to make a soft halo. Both are drawn additively over the scene.
+void makeTitle() {
+  int d = pixelDensity;
+  int tw = width * d, th = height / 4 * d;
+  PFont f = createFont("Futura-Medium", 96 * d * width / 1920.0, true);
+
+  titleSharp = createGraphics(tw, th);
+  titleSharp.beginDraw();
+  titleSharp.clear();
+  titleSharp.textFont(f);
+  titleSharp.textAlign(CENTER, CENTER);
+  titleSharp.fill(255);
+  titleSharp.text(TITLE, tw / 2, th / 2);
+  titleSharp.endDraw();
+
+  titleHalo = blurredCopy(titleSharp, 4, 2);       // tight glow
+  titleHaloWide = blurredCopy(titleSharp, 8, 5);   // wide, soft bloom
+}
+
+PGraphics blurredCopy(PGraphics src, int shrink, int radius) {
+  PGraphics g = createGraphics(src.width / shrink, src.height / shrink);
+  g.beginDraw();
+  g.clear();
+  g.image(src, 0, 0, g.width, g.height);
+  g.filter(BLUR, radius);
+  g.endDraw();
+  return g;
+}
+
+void drawTitle() {
+  if (!SHOW_TITLE) return;
+  if (titleStart < 0) titleStart = millis();
+  float e = (millis() - titleStart) / 1000.0;
+  if (e > TITLE_SECS) return;
+  // fade in over 2s, hold, fade out over the last 3s
+  float a = min(constrain(e / 2.0, 0, 1), constrain((TITLE_SECS - e) / 3.0, 0, 1));
+  a = a * a * (3 - 2 * a);
+  float pulse = 0.85 + 0.15 * sin(e * 2.5);
+  float h = (e * 25 + 280) % 360;
+
+  pushStyle();
+  hint(DISABLE_DEPTH_TEST);
+  camera();
+  perspective();
+  imageMode(CENTER);
+  float y = height / 2.0, w = width, hh = height / 4.0;
+  tint(h, 90, 100, 100 * a * pulse);
+  image(titleHaloWide, width / 2.0, y, w, hh);
+  image(titleHaloWide, width / 2.0, y, w, hh);
+  tint((h + 30) % 360, 75, 100, 90 * a * pulse);
+  image(titleHalo, width / 2.0, y, w, hh);
+  tint(h, 20, 100, 95 * a);
+  image(titleSharp, width / 2.0, y, w, hh);
+  popStyle();
 }
