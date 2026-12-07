@@ -12,6 +12,20 @@ The macOS app is unsigned: right-click → Open the first time.
 
 Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml) whenever a `v*` tag is pushed.
 
+## Web version (p5.js)
+
+A browser port lives in [`web/`](web/). It needs no build step — just serve the
+folder and open it (browsers block WebGL/modules on `file://`):
+
+```sh
+cd web && python3 -m http.server 8000   # then open http://localhost:8000/
+```
+
+It uses [p5.js](https://p5js.org) (loaded from a CDN) in WEBGL mode, and the
+same keys as below (plus `f` to toggle fullscreen). The glow is built from
+additive, depth-test-disabled geometry with per-vertex colours rather than
+textures, so it runs anywhere WebGL does.
+
 ## Run from source
 
 Open `VoodooLights/VoodooLights.pde` in Processing 4 and press Run, or:

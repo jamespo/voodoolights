@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voodoo Lights (tribute)</title>
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
+    canvas { display: block; }
+    /* Brief hint of the controls, fades on its own via the sketch title. */
+    #help {
+      position: fixed; left: 12px; bottom: 10px;
+      font: 12px/1.5 -apple-system, Helvetica, Arial, sans-serif;
+      color: rgba(255,255,255,0.35); pointer-events: none; user-select: none;
+      transition: opacity 1s ease; z-index: 2;
+    }
+    body.started #help { opacity: 0; }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.11.3/p5.min.js"></script>
+</head>
+<body>
+  <div id="help">
+    SPACE new pattern &nbsp;·&nbsp; m mirror &nbsp;·&nbsp; +/- strands &nbsp;·&nbsp; t title &nbsp;·&nbsp; f fullscreen &nbsp;·&nbsp; s save
+  </div>
+  <script src="sketch.js"></script>
+</body>
+</html>
